@@ -93,6 +93,10 @@ HEADERS = attacks.h benchmark.h bitboard.h evaluate.h misc.h movegen.h movepick.
 		nnue/nnz_helper.h position.h search.h syzygy/tbprobe.h thread.h thread_native.h timeman.h \
 		tt.h tune.h types.h uci.h ucioption.h perft.h nnue/network.h engine.h score.h numa.h memory.h shm.h shm_unix.h zstd/zstd.h
 
+ifeq ($(UNIVERSAL_SLICE),true)
+	SRCS := $(filter-out zstd/zstd.cpp,$(SRCS))
+endif
+
 OBJS = $(notdir $(SRCS:.cpp=.o))
 
 SOURCE_DIRS = syzygy nnue nnue/features zstd
@@ -1155,7 +1159,7 @@ MODNAME := $(subst -,_,$(notdir $(CURDIR)))
 universal-object-pgo: objclean profileclean universalclean
 	@echo ""
 	@echo "Step 1/4. Building instrumented executable ..."
-	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) ENV_LDFLAGS='$(ENV_LDFLAGS) $(NNUE_EMBED_OBJ)' $(profile_make)
+	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) ENV_LDFLAGS='$(ENV_LDFLAGS) $(NNUE_EMBED_OBJ) $(ZSTD_OBJ)' $(profile_make)
 	@echo ""
 	@echo "Step 2/4. Running benchmark for pgo-build ..."
 	$(PGOBENCH) > PGOBENCH.out 2>&1
@@ -1163,7 +1167,7 @@ universal-object-pgo: objclean profileclean universalclean
 	@echo ""
 	@echo "Step 3/4. Building optimized object files ..."
 	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) objclean
-	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) ENV_LDFLAGS='$(SAVE_TEMPS) $(NNUE_EMBED_OBJ)' $(profile_use)
+	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) ENV_LDFLAGS='$(SAVE_TEMPS) $(NNUE_EMBED_OBJ) $(ZSTD_OBJ)' $(profile_use)
 	@echo ""
 ifeq ($(use_lto_emit_asm),yes)
 	@echo "Step 4/4. Renaming ctors and extracting LTO-optimized relocatable object ..."
@@ -1177,7 +1181,7 @@ else
 endif
 
 universal-object-nopgo: objclean universalclean
-	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) ENV_LDFLAGS='$(SAVE_TEMPS) $(NNUE_EMBED_OBJ)' all
+	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) ENV_LDFLAGS='$(SAVE_TEMPS) $(NNUE_EMBED_OBJ) $(ZSTD_OBJ)' all
 ifeq ($(use_lto_emit_asm),yes)
 	awk -v MODNAME=$(MODNAME) -f ../../universal/rewrite_asm_sections.awk *.lto.s > renamed.s
 	$(CXX) -c renamed.s -o stockfish.o $(ASM_FLAGS)
@@ -1351,6 +1355,7 @@ UNIVERSAL_EXE        := $(EXE)
 ifeq ($(UNIVERSAL_BUILD),true)
   UNIVERSAL_SRC_DIR    := universal
   NNUE_EMBED_OBJ       := $(TEMP_DIR)/nnue_embed.o
+  ZSTD_OBJ             := $(TEMP_DIR)/zstd.o
   NET_SENTINEL          = $(TEMP_DIR)/.net-done-$(EMBED_DIR_SUPPORTED)
 
   ifeq ($(arch),x86_64)
@@ -1564,6 +1569,10 @@ embed_cmd = $(CXX) -O2 -std=c++20 -Wno-c++26-extensions $(SLICE_DEF) $(mac_targe
 $(NNUE_EMBED_OBJ): $(UNIVERSAL_SRC_DIR)/nnue_embed.cpp $(NET_SENTINEL) $$(call check_force,$$(call cmd_record,$$(embed_cmd))) | $(TEMP_DIR)
 	@$(call build_and_record,$(embed_cmd))
 
+zstd_cmd = $(CXX) -O2 -std=c++17 -fno-exceptions $(mac_target_flags) $(EXTRACXXFLAGS) $(if $(filter no,$(export_net)),-DNO_EXPORT_NET) -c zstd/zstd.cpp -o $@
+$(ZSTD_OBJ): zstd/zstd.cpp zstd/zstd.h $$(call check_force,$$(call cmd_record,$$(zstd_cmd))) | $(TEMP_DIR)
+	@$(call build_and_record,$(zstd_cmd))
+
 entry_cmd = $(CXX) -O2 -std=c++20 $(mac_target_flags) $(EXTRACXXFLAGS) -c $(UNIVERSAL_ENTRY_SRC) -o $@
 $(UNIVERSAL_ENTRY_OBJ): $(UNIVERSAL_ENTRY_SRC) $$(call check_force,$$(call cmd_record,$$(entry_cmd))) | $(TEMP_DIR)
 	@$(call build_and_record,$(entry_cmd))
@@ -1586,7 +1595,7 @@ $(TEMP_DIR)/%/.setup: Makefile $$(if $$(missing_slice_links),FORCE) | $(TEMP_DIR
 slice_cmd = ENV_CXXFLAGS=$(call shell_quote,$(ENV_CXXFLAGS) $(call arch-cxxflags,$*)) \
 	$(MAKE) -C "$(TEMP_DIR)/$*" $(UOBJ_TGT) \
 	    ARCH=$* CXX=$(call shell_quote,$(CXX)) COMP=$(COMP) UNIVERSAL_SLICE=true \
-	    NNUE_EMBED_OBJ=../nnue_embed.o \
+	    NNUE_EMBED_OBJ=../nnue_embed.o ZSTD_OBJ=../zstd.o \
 	    UNIVERSAL_SLICE_LDFLAGS=$(call shell_quote,$(call arch-ldflags,$*))
 slice_inputs = $(MAKEOVERRIDES) \
 	$(call shell_quote,$(CPPFLAGS)) $(call shell_quote,$(EXTRACXXFLAGS)) \
@@ -1613,7 +1622,7 @@ else
 endif
 
 slice_build = $(slice_cmd) && $(slice_postprocess)
-$(TEMP_DIR)/%/stockfish.o: $(TEMP_DIR)/%/.setup $(NNUE_EMBED_OBJ) $(NET_SENTINEL) Makefile $$(call check_force,$$(call cmd_record,$$(slice_build),$$(slice_inputs)))
+$(TEMP_DIR)/%/stockfish.o: $(TEMP_DIR)/%/.setup $(NNUE_EMBED_OBJ) $(ZSTD_OBJ) $(NET_SENTINEL) Makefile $$(call check_force,$$(call cmd_record,$$(slice_build),$$(slice_inputs)))
 ifeq (,$(make_inspection))
 	+@$(call build_and_record,$(slice_build),$(slice_inputs))
 else
@@ -1621,8 +1630,8 @@ else
 	$(slice_postprocess)
 endif
 
-universal_link_cmd = $(CXX) -o $@ $(UNIVERSAL_ENTRY_OBJ) $(NNUE_EMBED_OBJ) $(ARCH_OBJS) $(UNIVERSAL_FINAL_FLAGS) $(EXTRALDFLAGS)
-$(UNIVERSAL_EXE): $(UNIVERSAL_ENTRY_OBJ) $(NNUE_EMBED_OBJ) $(ARCH_OBJS) $$(call check_force,$$(call cmd_record,$$(universal_link_cmd)))
+universal_link_cmd = $(CXX) -o $@ $(UNIVERSAL_ENTRY_OBJ) $(NNUE_EMBED_OBJ) $(ZSTD_OBJ) $(ARCH_OBJS) $(UNIVERSAL_FINAL_FLAGS) $(EXTRALDFLAGS)
+$(UNIVERSAL_EXE): $(UNIVERSAL_ENTRY_OBJ) $(NNUE_EMBED_OBJ) $(ZSTD_OBJ) $(ARCH_OBJS) $$(call check_force,$$(call cmd_record,$$(universal_link_cmd)))
 	@$(call build_and_record,$(universal_link_cmd)) && echo "Universal binary built: $@"
 
 endif  # UNIVERSAL_BUILD

@@ -44,6 +44,12 @@
 #define ZSTD_TRACE 0
 /* TODO: Can't amalgamate ASM function */
 #define ZSTD_DISABLE_ASM 1
+#define ZSTD_EXCLUDE_DFAST_BLOCK_COMPRESSOR
+#define ZSTD_EXCLUDE_GREEDY_BLOCK_COMPRESSOR
+#define ZSTD_EXCLUDE_LAZY_BLOCK_COMPRESSOR
+#define ZSTD_EXCLUDE_LAZY2_BLOCK_COMPRESSOR
+#define ZSTD_EXCLUDE_BTLAZY2_BLOCK_COMPRESSOR
+#define ZSTD_EXCLUDE_BTOPT_BLOCK_COMPRESSOR
 
 /* Include zstd_deps.h first with all the options we need enabled. */
 #define ZSTD_DEPS_NEED_MALLOC
@@ -50567,8 +50573,5 @@ size_t ZDICT_addEntropyTablesFromBuffer(void* dictBuffer, size_t dictContentSize
 /**** ended inlining dictBuilder/zdict.c ****/
 #endif
 
-#include "../misc.h"
-
-Stockfish::u64 Stockfish::hash_bytes(const char* data, Stockfish::usize size) {
-    return XXH64(data, size, 0);
-}
+extern "C" unsigned long long sf_xxh64(const void* data, size_t size);
+extern "C" unsigned long long sf_xxh64(const void* data, size_t size) { return XXH64(data, size, 0); }

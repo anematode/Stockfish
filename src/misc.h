@@ -44,6 +44,8 @@
 #define stringify2(x) #x
 #define stringify(x) stringify2(x)
 
+extern "C" unsigned long long sf_xxh64(const void* data, std::size_t size);
+
 namespace Stockfish {
 
 using u64 = std::uint64_t;
@@ -468,7 +470,7 @@ inline constexpr T2 interpolate(T1 x, T1 x0, T1 x1, T2 y0, T2 y1) {
     return T2(y0 + (y1 - y0) * (x - x0) / (x1 - x0));
 }
 
-u64 hash_bytes(const char*, usize);
+inline u64 hash_bytes(const char* data, usize size) { return sf_xxh64(data, size); }
 
 template<typename T>
 inline usize get_raw_data_hash(const T& value) {
