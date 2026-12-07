@@ -22,7 +22,6 @@
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
-#include <iterator>
 #include <optional>
 #include <sstream>
 #include <type_traits>
@@ -71,13 +70,49 @@ namespace fs = std::filesystem;
 
 namespace Detail {
 
-// C++ way to prepare a buffer for a memory stream
-class MemoryBuffer: public std::basic_streambuf<char> {
+// Stream buffer that decompresses a zstd frame from the source stream on demand
+class ZstdBuffer: public std::streambuf {
    public:
-    MemoryBuffer(char* p, usize n) {
-        setg(p, p, p + n);
-        setp(p, p + n);
+    explicit ZstdBuffer(std::istream& source) :
+        src(source),
+        dctx(ZSTD_createDCtx()),
+        inBuf(ZSTD_DStreamInSize()),
+        outBuf(ZSTD_DStreamOutSize()) {}
+    ~ZstdBuffer() override { ZSTD_freeDCtx(dctx); }
+
+    bool finished() {
+        return status == 0 && in.pos == in.size && src.peek() == std::istream::traits_type::eof();
     }
+
+   protected:
+    int_type underflow() override {
+        for (;;)
+        {
+            if (in.pos == in.size)
+            {
+                src.read(inBuf.data(), inBuf.size());
+                in = {inBuf.data(), usize(src.gcount()), 0};
+                if (in.size == 0)
+                    return traits_type::eof();
+            }
+            ZSTD_outBuffer out{outBuf.data(), outBuf.size(), 0};
+            status = ZSTD_decompressStream(dctx, &out, &in);
+            if (ZSTD_isError(status))
+                return traits_type::eof();
+            if (out.pos)
+            {
+                setg(outBuf.data(), outBuf.data(), outBuf.data() + out.pos);
+                return traits_type::to_int_type(outBuf[0]);
+            }
+        }
+    }
+
+   private:
+    std::istream&     src;
+    ZSTD_DCtx*        dctx;
+    std::vector<char> inBuf, outBuf;
+    ZSTD_inBuffer     in{nullptr, 0, 0};
+    usize             status = 1;
 };
 
 // Read evaluation function parameters
@@ -273,13 +308,22 @@ void Network::load_external(const fs::path& dir, const fs::path& evalfilePath, E
 
 
 void Network::load_internal(EvalFile& evalFile) {
+    // C++ way to prepare a buffer for a memory stream
+    class MemoryBuffer: public std::basic_streambuf<char> {
+       public:
+        MemoryBuffer(char* p, usize n) {
+            setg(p, p, p + n);
+            setp(p, p + n);
+        }
+    };
+
 #ifdef UNIVERSAL_BINARY_MACOS_X86_SLICE
     if (gEmbeddedNNUEData == nullptr)  // failed embedded load
         return;
 #endif
 
-    Detail::MemoryBuffer buffer(const_cast<char*>(reinterpret_cast<const char*>(gEmbeddedNNUEData)),
-                                usize(gEmbeddedNNUESize));
+    MemoryBuffer buffer(const_cast<char*>(reinterpret_cast<const char*>(gEmbeddedNNUEData)),
+                        usize(gEmbeddedNNUESize));
 
     std::istream stream(&buffer);
     auto         description = load(stream);
@@ -366,15 +410,8 @@ bool Network::read_parameters(std::istream& in, std::string& netDescription) {
     if (hashValue != Network::hash)
         return false;
 
-    const std::string compressed{std::istreambuf_iterator<char>(in), {}};
-    const auto        size = ZSTD_getFrameContentSize(compressed.data(), compressed.size());
-    if (size == ZSTD_CONTENTSIZE_ERROR || size == ZSTD_CONTENTSIZE_UNKNOWN)
-        return false;
-    std::string decompressed(size, '\0');
-    if (ZSTD_decompress(decompressed.data(), size, compressed.data(), compressed.size()) != size)
-        return false;
-    Detail::MemoryBuffer buffer(decompressed.data(), decompressed.size());
-    std::istream         stream(&buffer);
+    Detail::ZstdBuffer buffer(in);
+    std::istream       stream(&buffer);
 
     if (read_little_endian<u32>(stream) != LayerStackTableHash
         || read_little_endian<u32>(stream) != RawLayerStacks)
@@ -405,7 +442,7 @@ bool Network::read_parameters(std::istream& in, std::string& netDescription) {
         if (!Detail::read_parameters(stream, network[i]))
             return false;
     }
-    return stream && stream.peek() == std::ios::traits_type::eof();
+    return stream && stream.peek() == std::ios::traits_type::eof() && buffer.finished();
 }
 
 

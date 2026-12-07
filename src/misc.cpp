@@ -22,7 +22,6 @@
 #include <atomic>
 #include <cassert>
 #include <cctype>
-#include <cstring>
 #include <cerrno>
 #include <cmath>
 #include <cstdlib>
@@ -455,45 +454,6 @@ std::ostream& operator<<(std::ostream& os, SyncCout sc) {
 
 void sync_cout_start() { std::cout << IO_LOCK; }
 void sync_cout_end() { std::cout << IO_UNLOCK; }
-
-// Hash function based on public domain MurmurHash64A, by Austin Appleby.
-u64 hash_bytes(const char* data, usize size) {
-    const u64 m = 0xc6a4a7935bd1e995ull;
-    const int r = 47;
-
-    u64 h = size * m;
-
-    const char* end = data + (size & ~(usize) 7);
-
-    for (const char* p = data; p != end; p += 8)
-    {
-        u64 k;
-        std::memcpy(&k, p, sizeof(k));
-
-        k *= m;
-        k ^= k >> r;
-        k *= m;
-
-        h ^= k;
-        h *= m;
-    }
-
-    if (size & 7)
-    {
-        u64 k = 0;
-        for (int i = (size & 7) - 1; i >= 0; i--)
-            k = (k << 8) | u8(end[i]);
-
-        h ^= k;
-        h *= m;
-    }
-
-    h ^= h >> r;
-    h *= m;
-    h ^= h >> r;
-
-    return h;
-}
 
 // Trampoline helper to avoid moving Logger to misc.h
 void start_logger(const fs::path& fname) { Logger::start(fname); }

@@ -50566,3 +50566,9 @@ size_t ZDICT_addEntropyTablesFromBuffer(void* dictBuffer, size_t dictContentSize
 }
 /**** ended inlining dictBuilder/zdict.c ****/
 #endif
+
+#include "../misc.h"
+
+Stockfish::u64 Stockfish::hash_bytes(const char* data, Stockfish::usize size) {
+    return XXH64(data, size, 0);
+}
