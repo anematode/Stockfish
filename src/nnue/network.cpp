@@ -22,7 +22,9 @@
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <optional>
+#include <sstream>
 #include <type_traits>
 #include <vector>
 #include <filesystem>
@@ -39,6 +41,7 @@
 #include "nnue_common.h"
 #include "nnue_misc.h"
 #include "nnz_helper.h"
+#include "../zstd/zstd.h"
 
 // Macro to embed the default efficiently updatable neural network (NNUE) file
 // data in the engine binary (using incbin.h, by Dale Weiler).
@@ -67,6 +70,15 @@ namespace Stockfish::Eval::NNUE {
 namespace fs = std::filesystem;
 
 namespace Detail {
+
+// C++ way to prepare a buffer for a memory stream
+class MemoryBuffer: public std::basic_streambuf<char> {
+   public:
+    MemoryBuffer(char* p, usize n) {
+        setg(p, p, p + n);
+        setp(p, p + n);
+    }
+};
 
 // Read evaluation function parameters
 template<typename T>
@@ -261,22 +273,13 @@ void Network::load_external(const fs::path& dir, const fs::path& evalfilePath, E
 
 
 void Network::load_internal(EvalFile& evalFile) {
-    // C++ way to prepare a buffer for a memory stream
-    class MemoryBuffer: public std::basic_streambuf<char> {
-       public:
-        MemoryBuffer(char* p, usize n) {
-            setg(p, p, p + n);
-            setp(p, p + n);
-        }
-    };
-
 #ifdef UNIVERSAL_BINARY_MACOS_X86_SLICE
     if (gEmbeddedNNUEData == nullptr)  // failed embedded load
         return;
 #endif
 
-    MemoryBuffer buffer(const_cast<char*>(reinterpret_cast<const char*>(gEmbeddedNNUEData)),
-                        usize(gEmbeddedNNUESize));
+    Detail::MemoryBuffer buffer(const_cast<char*>(reinterpret_cast<const char*>(gEmbeddedNNUEData)),
+                                usize(gEmbeddedNNUESize));
 
     std::istream stream(&buffer);
     auto         description = load(stream);
@@ -356,12 +359,23 @@ bool Network::write_header(std::ostream& stream, u32 hashValue, const std::strin
 }
 
 
-bool Network::read_parameters(std::istream& stream, std::string& netDescription) {
+bool Network::read_parameters(std::istream& in, std::string& netDescription) {
     u32 hashValue;
-    if (!read_header(stream, &hashValue, &netDescription))
+    if (!read_header(in, &hashValue, &netDescription))
         return false;
     if (hashValue != Network::hash)
         return false;
+
+    const std::string compressed{std::istreambuf_iterator<char>(in), {}};
+    const auto        size = ZSTD_getFrameContentSize(compressed.data(), compressed.size());
+    if (size == ZSTD_CONTENTSIZE_ERROR || size == ZSTD_CONTENTSIZE_UNKNOWN)
+        return false;
+    std::string decompressed(size, '\0');
+    if (ZSTD_decompress(decompressed.data(), size, compressed.data(), compressed.size()) != size)
+        return false;
+    Detail::MemoryBuffer buffer(decompressed.data(), decompressed.size());
+    std::istream         stream(&buffer);
+
     if (read_little_endian<u32>(stream) != LayerStackTableHash
         || read_little_endian<u32>(stream) != RawLayerStacks)
         return false;
@@ -395,9 +409,14 @@ bool Network::read_parameters(std::istream& stream, std::string& netDescription)
 }
 
 
-bool Network::write_parameters(std::ostream& stream, const std::string& netDescription) const {
-    if (!write_header(stream, Network::hash, netDescription))
+bool Network::write_parameters([[maybe_unused]] std::ostream&      out,
+                               [[maybe_unused]] const std::string& netDescription) const {
+#ifdef NO_EXPORT_NET
+    return false;
+#else
+    if (!write_header(out, Network::hash, netDescription))
         return false;
+    std::ostringstream stream;
     write_little_endian<u32>(stream, LayerStackTableHash);
     write_little_endian<u32>(stream, RawLayerStacks);
     write_little_endian<u32>(stream, storedLayerStacks);
@@ -410,7 +429,16 @@ bool Network::write_parameters(std::ostream& stream, const std::string& netDescr
         if (!Detail::write_parameters(stream, network[i]))
             return false;
     }
-    return bool(stream);
+
+    const std::string raw = stream.str();
+    std::string       compressed(ZSTD_compressBound(raw.size()), '\0');
+    const usize       size =
+      ZSTD_compress(compressed.data(), compressed.size(), raw.data(), raw.size(), 19);
+    if (ZSTD_isError(size))
+        return false;
+    out.write(compressed.data(), size);
+    return bool(out);
+#endif
 }
 
 }  // namespace Stockfish::Eval::NNUE
