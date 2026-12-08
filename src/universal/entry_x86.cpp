@@ -66,6 +66,7 @@ DEFINE_BUILD(x86_64_avxvnni)
 DEFINE_BUILD(x86_64_avx512)
 DEFINE_BUILD(x86_64_vnni512)
 DEFINE_BUILD(x86_64_avx512icl)
+DEFINE_BUILD(x86_64_apx)
 
 // AMD Excavator (family 15h) and Zen/Zen+/Zen2 (family 17h) implement pdep/pext via microcode.
 static bool has_slow_bmi2() {
@@ -91,6 +92,7 @@ struct CpuFeatures {
     bool gfni;             // Galois Field instructions
     bool vaes;             // AES instructions (AVX512 variant)
     bool avxvnni;          // AVX-VNNI (non-512 dot product instructions)
+    bool apxf;             // Intel APX
 };
 
 
@@ -113,6 +115,7 @@ static CpuFeatures query_cpu_features() {
       .gfni            = (bool) __builtin_cpu_supports("gfni"),
       .vaes            = (bool) __builtin_cpu_supports("vaes"),
       .avxvnni         = (bool) __builtin_cpu_supports("avxvnni"),
+      .apxf            = (bool) __builtin_cpu_supports("apxf"),
     };
 }
 
@@ -150,7 +153,10 @@ static int dispatch(const CpuFeatures& f, int argc, char* argv[]) {
     )
         return entry_x86_64_vnni512(argc, argv);
 
-    return entry_x86_64_avx512icl(argc, argv);
+    if (!f.apxf)
+        return entry_x86_64_avx512icl(argc, argv);
+
+    return entry_x86_64_apx(argc, argv);
 }
 
 static void maybe_promote_thread_to_avx512() {
